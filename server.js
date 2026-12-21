@@ -1,6 +1,6 @@
 
 import express from "express";
-import OpenAI from "openai";
+import { GoogleGenAI } from "@google/genai";
 import rateLimit from "express-rate-limit";
 
 const app = express();
@@ -9,16 +9,14 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: "2mb" }));
 app.use(express.static("public"));
 
-const limiter = rateLimit({
+app.use("/api/", rateLimit({
   windowMs: 60 * 1000,
   limit: 20
-});
+}));
 
-app.use("/api/", limiter);
-
-const client = new OpenAI({
-  apiKey: process.env.OPENAI_API_KEY
-});
+const ai = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
+  : null;
 
 app.get("/api/health", (req, res) => {
   res.json({ status: "LASVY AI is running" });
@@ -26,24 +24,46 @@ app.get("/api/health", (req, res) => {
 
 app.post("/api/chat", async (req, res) => {
   try {
+    if (!ai) {
+      return res.status(503).json({
+        error: "Gemini API key is not configured."
+      });
+    }
+
     const { messages } = req.body;
 
     if (!Array.isArray(messages) || messages.length === 0) {
-      return res.status(400).json({ error: "Please enter a message." });
+      return res.status(400).json({
+        error: "Please enter a message."
+      });
     }
 
-    const response = await client.responses.create({
-      model: process.env.AI_MODEL || "gpt-6-luna",
-      instructions:
-        "You are LASVY AI, a helpful, accurate and friendly AI assistant. Answer clearly and explain things when needed.",
-      input: messages.slice(-20)
+    const history = messages.slice(-20).map(message => ({
+      role: message.role === "assistant" ||
+            message.role === "model" ? "model" : "user",
+      parts: [{
+        text: String(message.content || "")
+      }]
+    })).filter(message => message.parts[0].text.trim());
+
+    const response = await ai.models.generateContent({
+      model: "gemini-3.8-flash",
+      contents: history,
+      config: {
+        systemInstruction:
+          "You are LASVY AI, a helpful, accurate and friendly AI assistant. Explain things clearly and answer questions thoughtfully."
+      }
     });
 
-    res.json({ reply: response.output_text });
+    res.json({
+      reply: response.text || "I couldn't generate an answer."
+    });
+
   } catch (error) {
     console.error("LASVY error:", error.message);
+
     res.status(500).json({
-      error: "LASVY AI could not respond. Please try again."
+      error: "LASVY AI couldn't respond. Please try again."
     });
   }
 });
